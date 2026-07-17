@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------
+# Secrets & environment
+# ---------------------------------------------------------------------------
+.env
+.env.*
+# ...but keep committed example/templates
+!.env.example
+!**/.env.*.example
+!**/*.env.example
+
+# ---------------------------------------------------------------------------
+# OS / editor
+# ---------------------------------------------------------------------------
+.DS_Store
+**/.DS_Store
+.vscode/
+.idea/
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+
+# ---------------------------------------------------------------------------
+# Node / frontend dependencies & build output
+# The web UI is built by Docker (multi-stage) or `make build-ui`; never commit
+# the compiled bundle or installed dependencies.
+# ---------------------------------------------------------------------------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+app/ui/
+
+# ---------------------------------------------------------------------------
+# Local tooling / scratch (not part of the project)
+# ---------------------------------------------------------------------------
+/CLAUDE.md
+/GEMINI.md
+/gemini.md
+/.gemini/
+/.claude/
+/AGENTS.md
+/git.sh
+/nvidia_nim.py
+/scratch/
