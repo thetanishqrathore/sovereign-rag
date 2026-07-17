@@ -1,0 +1,6 @@
+# Optional heavy OCR/layout parser dependencies.
+# Install only in ML/GPU images or local environments that need advanced parsing.
+paddleocr==2.7.0
+paddlepaddle==2.6.0
+mineru[core]==2.5.4
+docling==0.15.0
