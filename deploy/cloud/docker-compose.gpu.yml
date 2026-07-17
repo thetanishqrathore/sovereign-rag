@@ -1,0 +1,211 @@
+# =============================================================================
+# On-prem GPU deployment — single RTX PRO 6000 (Blackwell, 96 GB VRAM)
+#
+#   llm-text    vLLM serving openai/gpt-oss-120b (MXFP4 MoE, ~63 GB)   -> GPU
+#   llm-vision  vLLM serving Qwen2.5-VL-7B-Instruct (scanned PDFs)     -> GPU
+#   api         FastAPI; local bge-m3 embeddings + bge-reranker        -> CPU
+#   db/minio/qdrant   Postgres / object store / vector index          -> CPU
+#   caddy       Reverse proxy + automatic HTTPS (Let's Encrypt)
+#
+# Embeddings/rerank run on CPU on purpose: the two LLMs consume ~90 GB of the
+# 96 GB card, so there is no VRAM left for GPU embeddings. bge-m3 on CPU is
+# plenty for ingest/query embedding at moderate volume.
+#
+# Bring up with:  make gpu-up      (see root Makefile)
+# Config comes from deploy/cloud/.env.gpu  (copy from .env.gpu.example)
+# =============================================================================
+
+x-hf-cache: &hf-cache
+  # Persist downloaded model weights so containers don't re-download on restart.
+  - ${HF_CACHE_DIR:-~/.cache/huggingface}:/root/.cache/huggingface
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Reasoning engine — GPT-OSS-120B (Apache-2.0, MXFP4, native vLLM support)
+  # ---------------------------------------------------------------------------
+  llm-text:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    volumes: *hf-cache
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    command: >
+      --model openai/gpt-oss-120b
+      --served-model-name openai/gpt-oss-120b
+      --max-model-len 32768
+      --gpu-memory-utilization 0.72
+      --port 8000
+    healthcheck:
+      # The model takes minutes to load; /health only turns 200 once ready.
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/health')\" || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 60          # up to ~20 min for first cold load
+      start_period: 60s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 2. Vision engine — Qwen2.5-VL-7B-Instruct (scanned/image PDF extraction)
+  # ---------------------------------------------------------------------------
+  llm-vision:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    volumes: *hf-cache
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0']
+              capabilities: [gpu]
+    command: >
+      --model Qwen/Qwen2.5-VL-7B-Instruct
+      --served-model-name Qwen/Qwen2.5-VL-7B-Instruct
+      --max-model-len 8192
+      --gpu-memory-utilization 0.20
+      --limit-mm-per-prompt image=4
+      --port 8000
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/health')\" || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 3. API — FastAPI app, local embeddings (bge-m3) + reranker (bge-reranker)
+  # ---------------------------------------------------------------------------
+  api:
+    image: idp-backend:latest
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+      args:
+        INSTALL_ML: "true"          # pulls torch (CPU) + sentence-transformers
+    expose:
+      - "8000"
+    ports:
+      - "127.0.0.1:8000:8000"       # localhost only; public traffic goes via Caddy
+    volumes: *hf-cache              # cache bge-m3 / bge-reranker weights
+    environment:
+      - APP_ENV=production
+      - TENANT_ID=${TENANT_ID:-00000000-0000-0000-0000-000000000001}
+
+      # Datastores (internal compose network)
+      - DB_HOST=db
+      - DB_NAME=${POSTGRES_DB:-ragdb}
+      - DB_USER=${POSTGRES_USER:-rag}
+      - DB_PASSWORD=${POSTGRES_PASSWORD:-ragpassword}
+      - S3_ENDPOINT=http://minio:9000
+      - S3_PUBLIC_ENDPOINT=${PUBLIC_URL}
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-ragminio}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-ragminiopass}
+      - QDRANT_URL=http://qdrant:6333
+
+      # ---- Local embeddings (bge-m3, 1024-dim) — MUST match the collection ----
+      - OPENAI_API_KEY=                       # empty => skip OpenAI embeddings
+      - EMBED_LOCAL_MODEL=BAAI/bge-m3
+      - EMBEDDING_DIM=1024
+      - QDRANT_COLLECTION=chunks_bgem3_v1     # fresh collection for 1024-dim
+
+      # ---- Reranker (CPU cross-encoder) ----
+      - RERANK_ENABLED=true
+      - RERANK_MODEL=BAAI/bge-reranker-v2-m3
+
+      # ---- Local reasoning engine (OpenAI-compatible vLLM) ----
+      - GEMINI_API_KEY=EMPTY                  # placeholder; vLLM ignores it
+      - GEN_BASE_URL=http://llm-text:8000/v1
+      - GEN_MODEL=openai/gpt-oss-120b
+
+      # ---- Local vision engine + VLM parsing ----
+      - VLM_BASE_URL=http://llm-vision:8000/v1
+      - VLM_MODEL=Qwen/Qwen2.5-VL-7B-Instruct
+      - PARSE_METHOD=vlm
+
+      # ---- Auth: require an API key when exposed publicly (recommended) ----
+      - IDP_API_KEY=${IDP_API_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      llm-text:
+        condition: service_healthy
+      llm-vision:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ragdb}
+      POSTGRES_USER: ${POSTGRES_USER:-rag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ragpassword}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag} -d ${POSTGRES_DB:-ragdb}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "127.0.0.1:9000:9000"       # localhost only — not public
+      - "127.0.0.1:9001:9001"       # console, localhost only
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ragminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-ragminiopass}
+    volumes:
+      - minio:/data
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "127.0.0.1:6333:6333"       # localhost only — not public
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 4. Reverse proxy + automatic HTTPS. Set DOMAIN to a hostname whose DNS
+  #    A-record points at this VM; Caddy fetches a Let's Encrypt cert on boot.
+  #    For an IP-only / HTTP test, set DOMAIN=:80 (no TLS).
+  # ---------------------------------------------------------------------------
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  minio:
+  qdrant_storage:
+  caddy_data:
+  caddy_config:

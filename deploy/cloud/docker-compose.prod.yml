@@ -1,0 +1,32 @@
+services:
+  api:
+    # In prod, expose API on 80 for convenience (or proxy via Caddy/Nginx)
+    ports:
+      - "80:8000"
+    environment:
+      # Set allowed origins (comma-separated) when hosting a separate frontend domain
+      # Example: "https://app.example.com,https://example.com"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
+      # Public endpoint used for presigned URLs the browser can reach
+      # Set to your domain or VM IP (scheme must match how clients access it)
+      # e.g., http://YOUR_VM_IP:9000 or https://s3.example.com
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-}
+
+  # Keep Postgres internal to Docker network (no port binding)
+  db:
+    ports: []
+
+  # MinIO: expose S3 API for browser-accessible presigned URLs.
+  # In a hardened setup, consider proxying via a subdomain instead of exposing 9000 directly.
+  minio:
+    ports:
+      - "9000:9000"
+    # Omit console in prod by default; uncomment to expose on 9001 if needed
+    # ports:
+    #   - "9000:9000"
+    #   - "9001:9001"
+
+  # Qdrant: keep private (no public port). API talks over Docker network.
+  qdrant:
+    ports: []
+

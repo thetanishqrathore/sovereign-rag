@@ -1,0 +1,22 @@
+# Caddy reverse proxy with automatic HTTPS.
+#
+# {$DOMAIN} is read from the environment (set in .env.gpu):
+#   - DOMAIN=rag.example.com  -> Caddy auto-provisions a Let's Encrypt cert
+#                                (needs public ports 80+443 and a DNS A-record)
+#   - DOMAIN=:80              -> plain HTTP on port 80 (IP-only quick test)
+#
+# All traffic is proxied to the API container, which also serves the built UI.
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Large uploads (PDFs etc.) — raise the body limit.
+	request_body {
+		max_size 100MB
+	}
+
+	reverse_proxy api:8000 {
+		# Streaming endpoints (/answer_stream) must not be buffered.
+		flush_interval -1
+	}
+}
