@@ -1,0 +1,15 @@
+# Golden-set schema (one JSON object per line; blank lines and #-comments ignored):
+#   id                  (str)  unique case id; auto-derived from line number if omitted
+#   query               (str)  REQUIRED — the user question to evaluate
+#   relevant_chunk_ids  (list) chunk ids that should be retrieved (chunk-granularity scoring)
+#   relevant_doc_ids    (list) doc ids that should be retrieved/cited (doc-granularity scoring)
+#   expected_facts      (list) substrings that should appear in the answer (numbers are comma-normalized)
+#   expected_answer     (str)  optional reference answer (for the record / future LLM-judge)
+#   filters             (obj)  optional retrieval filters, same shape as the /answer API
+#   tags                (list) optional labels for per-tag metric breakdowns
+#
+# At least one of relevant_chunk_ids / relevant_doc_ids / expected_facts is required.
+# Replace the placeholder ids below with ids from your own corpus before running.
+{"id": "inv-total-001", "query": "What is the total amount due on invoice INV-2024-001?", "relevant_doc_ids": ["REPLACE_WITH_DOC_ID"], "expected_facts": ["1200.00"], "tags": ["numeric", "invoice"]}
+{"id": "contract-termination-001", "query": "What are the termination clauses in the master services agreement?", "relevant_doc_ids": ["REPLACE_WITH_DOC_ID"], "expected_facts": ["termination"], "tags": ["contract", "list"]}
+{"id": "expense-category-001", "query": "Which expense category had the highest spend last quarter?", "relevant_doc_ids": ["REPLACE_WITH_DOC_ID"], "tags": ["numeric", "expense"]}
